@@ -289,6 +289,15 @@ export function registerNativeOsRoutes(
   });
 
   app.post('/api/tokenizer/train', (req, res) => {
+    // The active model's embedding rows are bound to this tokenizer fingerprint.
+    // Mutating the vocabulary in place would silently remap token IDs to old weights.
+    res.status(409).json({
+      error: 'Tokenizer is immutable after model initialization. Create and train a new model version with a matching tokenizer instead.',
+      activeTokenizerHash: runtime.tokenizer.vocabHash,
+      activeModelVersion: runtime.activeModel.config.version,
+    });
+    return;
+
     const { corpusTexts, targetVocabSize, preserveDiacritics, normalizeAlef } = req.body as {
       corpusTexts?: string[];
       targetVocabSize?: number;
