@@ -18,6 +18,14 @@ test('Fresh random initialization is not eligible for user-facing generation', (
   try {
     const runtime = new JustAHumanRuntime(tmpDir);
     assert.equal(runtime.isGenerationQualified(), false);
+    const active = runtime.registry.find((entry) => entry.version === runtime.activeModel.config.version);
+    assert.ok(active);
+    active.trainingQualified = true;
+    active.evaluationReport = { recommendedApproval: true } as never;
+    active.status = 'Evaluated';
+    assert.equal(runtime.isGenerationQualified(), false, 'Evaluation recommendation alone must not expose raw model output.');
+    active.status = 'Approved';
+    assert.equal(runtime.isGenerationQualified(), true, 'Only explicitly approved, trained, evaluated weights may generate raw text.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
