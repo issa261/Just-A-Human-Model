@@ -523,6 +523,18 @@ export function registerNativeOsRoutes(
         datasetVersion: report.datasetVersion,
       };
 
+      // Invalidate any previous approval before weights begin changing.
+      const activeEntryBeforeTraining = runtime.registry.find(
+        (r) => r.version === runtime.activeModel.config.version,
+      );
+      if (activeEntryBeforeTraining) {
+        activeEntryBeforeTraining.trainingQualified = false;
+        activeEntryBeforeTraining.trainingRunId = null;
+        activeEntryBeforeTraining.evaluationReport = null;
+        activeEntryBeforeTraining.status = 'Training';
+        runtime.saveRegistry();
+      }
+
       const job = runtime.trainer.startTraining(
         runtime.activeModel,
         runtime.tokenizer,
@@ -536,7 +548,16 @@ export function registerNativeOsRoutes(
             (r) => r.version === runtime.activeModel.config.version,
           );
           if (activeEntry) {
-            activeEntry.trainingRunId = finalStatus.runId;
+            const qualified =
+              finalStatus.state === 'completed' &&
+              report.acceptedCount >= 3 &&
+              report.totalTokens >= 256 &&
+              valTexts.length > 0 &&
+              Number.isFinite(finalStatus.lastLoss) &&
+              Number.isFinite(finalStatus.lastValLoss);
+            activeEntry.trainingQualified = qualified;
+            activeEntry.trainingRunId = qualified ? finalStatus.runId : null;
+            activeEntry.evaluationReport = null;
             activeEntry.weightsSha256 = runtime.activeModel.computeWeightsSha256();
             activeEntry.datasetVersions = Array.from(
               new Set([...activeEntry.datasetVersions, trainConfig.datasetVersion]),
@@ -546,7 +567,7 @@ export function registerNativeOsRoutes(
               `${activeEntry.version}.json`,
               runtime.activeModel.serializeWeights(),
             );
-            if (activeEntry.status === 'Initialized') activeEntry.status = 'Experimental';
+            activeEntry.status = qualified ? 'Experimental' : 'Initialized';
             runtime.saveRegistry();
           }
           logEvent('INFO', 'TrainingEngine', `Training ${finalStatus.state} (loss=${finalStatus.lastLoss})`);
