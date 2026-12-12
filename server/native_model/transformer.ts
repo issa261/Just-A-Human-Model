@@ -342,6 +342,46 @@ export class NativeTransformerModel {
     };
   }
 
+  /**
+   * Forward-only cross-entropy evaluation. This method never writes to gradient
+   * buffers, so validation cannot erase or contaminate accumulated training gradients.
+   */
+  public evaluateLoss(inputIds: number[], targetIds: number[]): number {
+    const seqLen = Math.min(inputIds.length, targetIds.length, this.config.contextLength);
+    if (seqLen === 0) return 0;
+
+    const activeInputs = inputIds.slice(0, seqLen);
+    const activeTargets = targetIds.slice(0, seqLen);
+    let hidden = this.embedTokens(activeInputs);
+
+    for (let i = 0; i < this.blocks.length; i += 1) {
+      hidden = this.blocks[i].forwardSequence(hidden, seqLen, this.rope).out;
+    }
+
+    let totalLoss = 0;
+    for (let t = 0; t < seqLen; t += 1) {
+      const offset = t * this.config.hiddenDim;
+      const { out: normed } = this.finalNorm.forwardRow(hidden, offset);
+      const logits = matVecMul(this.lmHead, normed, this.config.vocabSize, this.config.hiddenDim);
+
+      let maxLogit = -Infinity;
+      for (let v = 0; v < this.config.vocabSize; v += 1) {
+        if (logits[v] > maxLogit) maxLogit = logits[v];
+      }
+
+      let expSum = 0;
+      for (let v = 0; v < this.config.vocabSize; v += 1) {
+        expSum += Math.exp(logits[v] - maxLogit);
+      }
+
+      const targetId = Math.max(0, Math.min(this.config.vocabSize - 1, activeTargets[t]));
+      const targetProb = Math.max(1e-9, Math.exp(logits[targetId] - maxLogit) / (expSum || 1));
+      totalLoss -= Math.log(targetProb);
+    }
+
+    return Math.round((totalLoss / seqLen) * 10000) / 10000;
+  }
+
   public forwardAndBackwardTrainStep(inputIds: number[], targetIds: number[]): {
     loss: number;
     perplexity: number;
