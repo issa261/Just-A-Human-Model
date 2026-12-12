@@ -390,13 +390,13 @@ export function synthesizeIntelligentArabicResponse(params: {
 
   // Layer 1 & Layer 5: Model Weights vs Deduced Analysis & Gaps
   sections.push('### 1 و5. مخرج أوزان النموذج والتحليل الاستنتاجي وحدود المعرفة');
-  if (params.nativeTransformerSample && params.nativeTransformerSample.trim().length > 0) {
+  if (!params.isModelUntrained && params.nativeTransformerSample && params.nativeTransformerSample.trim().length > 0) {
     sections.push(
-      `- **مخرج النموذج اللغوي الأصلي (المصدر A — أوزان Transformer)**: \`${params.nativeTransformerSample.slice(0, 140)}\`${
-        params.isModelUntrained
-          ? ' *(ملاحظة صريحة: النموذج في مرحلة التهيئة الأولية ولم يستكمل دورات تدريب موسعة بعد، لذا تُقدَّم المعطيات الموثقة أعلاه أولاً)*.'
-          : '.'
-      }`,
+      `- **مخرج النموذج اللغوي الأصلي (المصدر A — أوزان Transformer)**: \`${params.nativeTransformerSample.slice(0, 140)}\`.`,
+    );
+  } else if (params.isModelUntrained) {
+    sections.push(
+      '- **حالة النموذج اللغوي الأصلي (المصدر A)**: الأوزان الحالية لم تستكمل تدريباً لغوياً كافياً؛ لذلك استُبعد النص التوليدي الخام من الإجابة لتجنب عرض مخرجات غير موثوقة. تُبنى الإجابة على الأدلة المتاحة فقط، مع بيان أي نقص في المعطيات.',
     );
   }
 
