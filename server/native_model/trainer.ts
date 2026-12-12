@@ -66,6 +66,7 @@ export class NativeTrainingController {
   private adamState: AdamWState = { step: 0, m: new Map(), v: new Map() };
   private stopRequested = false;
   private activeTimer: NodeJS.Timeout | null = null;
+  private microBatchesSinceUpdate = 0;
 
   public status: TrainingJobStatus = {
     runId: null,
@@ -213,6 +214,7 @@ export class NativeTrainingController {
     this.activeCorpus = { train: trainSeqs, val: valSeqs };
     this.stopRequested = false;
     this.resetOptimizer();
+    this.microBatchesSinceUpdate = 0;
 
     const runId = `train_${Date.now()}`;
     const totalSteps = Math.max(1, config.epochs * trainSeqs.length);
@@ -238,8 +240,7 @@ export class NativeTrainingController {
       if (this.stopRequested) {
         // Flush a partial accumulation window before checkpointing so the
         // checkpoint contains every completed micro-batch update.
-        const accumulationSteps = Math.max(1, Math.floor(config.gradientAccumSteps) || 1);
-        const pendingMicroBatches = this.status.currentStep % accumulationSteps;
+        const pendingMicroBatches = this.microBatchesSinceUpdate;
         if (pendingMicroBatches > 0) {
           const groups = model.getAllParameterGroups();
           const scale = 1 / pendingMicroBatches;
@@ -252,6 +253,7 @@ export class NativeTrainingController {
           const lr = minLr + 0.5 * (config.learningRate - minLr) * (1 + Math.cos(Math.PI * progress));
           this.applyAdamW(groups, lr, config.weightDecay, config.mode === 'lora_head_adapter');
           model.zeroGradients();
+          this.microBatchesSinceUpdate = 0;
         }
         this.status.state = 'paused';
         this.saveCheckpoint(model, tokenizer, storage, runId, this.status.currentStep);
@@ -288,14 +290,15 @@ export class NativeTrainingController {
 
         const groups = model.getAllParameterGroups();
         const accumulationSteps = Math.max(1, Math.floor(config.gradientAccumSteps) || 1);
+        this.microBatchesSinceUpdate += 1;
         const isAccumBoundary =
-          (stepIdx + 1) % accumulationSteps === 0 ||
+          this.microBatchesSinceUpdate >= accumulationSteps ||
           stepIdx + 1 === this.status.totalSteps;
 
         let gradNorm: number;
         if (isAccumBoundary) {
           // Average accumulated micro-batch gradients before clipping and updating.
-          const accumulatedMicroBatches = (stepIdx % accumulationSteps) + 1;
+          const accumulatedMicroBatches = this.microBatchesSinceUpdate;
           const gradientScale = 1 / accumulatedMicroBatches;
           for (const group of groups) {
             for (let i = 0; i < group.grads.length; i += 1) {
@@ -310,6 +313,7 @@ export class NativeTrainingController {
             config.mode === 'lora_head_adapter',
           );
           model.zeroGradients();
+          this.microBatchesSinceUpdate = 0;
         } else {
           // Report the current accumulated norm without clipping individual micro-batches.
           gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm, false);
@@ -385,18 +389,35 @@ export class NativeTrainingController {
     if (this.status.state !== 'paused' || !this.status.config || this.activeCorpus.train.length === 0) {
       throw new Error('No paused training session available to resume.');
     }
+
     this.stopRequested = false;
     this.status.state = 'running';
     const config = this.status.config;
     const runId = this.status.runId || `train_${Date.now()}`;
+    const accumulationSteps = Math.max(1, Math.floor(config.gradientAccumSteps) || 1);
 
     const stepLoop = () => {
       if (this.stopRequested) {
+        const pending = this.microBatchesSinceUpdate;
+        if (pending > 0) {
+          const groups = model.getAllParameterGroups();
+          for (const group of groups) {
+            for (let i = 0; i < group.grads.length; i += 1) group.grads[i] /= pending;
+          }
+          this.computeGradNormAndClip(groups, config.gradClipNorm);
+          const progress = this.status.currentStep / Math.max(1, this.status.totalSteps);
+          const minLr = config.learningRate * 0.1;
+          const lr = minLr + 0.5 * (config.learningRate - minLr) * (1 + Math.cos(Math.PI * progress));
+          this.applyAdamW(groups, lr, config.weightDecay, config.mode === 'lora_head_adapter');
+          model.zeroGradients();
+          this.microBatchesSinceUpdate = 0;
+        }
         this.status.state = 'paused';
         this.saveCheckpoint(model, tokenizer, storage, runId, this.status.currentStep);
         if (onJobFinish) onJobFinish(this.status);
         return;
       }
+
       if (this.status.currentStep >= this.status.totalSteps) {
         this.status.state = 'completed';
         this.status.finishedAtUtc = new Date().toISOString();
@@ -405,45 +426,85 @@ export class NativeTrainingController {
         return;
       }
 
-      const stepIdx = this.status.currentStep;
-      const seq = this.activeCorpus.train[stepIdx % this.activeCorpus.train.length];
-      const epoch = Math.floor(stepIdx / this.activeCorpus.train.length) + 1;
-      model.zeroGradients();
-      const stepRes = model.forwardAndBackwardTrainStep(seq.slice(0, -1), seq.slice(1));
-      const progress = (stepIdx + 1) / this.status.totalSteps;
-      const lr = config.learningRate * (0.1 + 0.9 * 0.5 * (1 + Math.cos(Math.PI * progress)));
-      const groups = model.getAllParameterGroups();
-      const gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm);
-      this.applyAdamW(groups, lr, config.weightDecay, config.mode === 'lora_head_adapter');
-      model.zeroGradients();
+      try {
+        const stepIdx = this.status.currentStep;
+        const seq = this.activeCorpus.train[stepIdx % this.activeCorpus.train.length];
+        const epoch = Math.floor(stepIdx / this.activeCorpus.train.length) + 1;
+        const inputIds = seq.slice(0, -1);
+        const targetIds = seq.slice(1);
+        const stepRes = model.forwardAndBackwardTrainStep(inputIds, targetIds);
+        this.microBatchesSinceUpdate += 1;
 
-      this.status.currentStep = stepIdx + 1;
-      this.status.currentEpoch = epoch;
-      this.status.lastLoss = stepRes.loss;
-      this.status.lastGradNorm = gradNorm;
+        const progress = (stepIdx + 1) / Math.max(1, this.status.totalSteps);
+        const minLr = config.learningRate * 0.1;
+        const lr = minLr + 0.5 * (config.learningRate - minLr) * (1 + Math.cos(Math.PI * progress));
+        const groups = model.getAllParameterGroups();
+        const isAccumBoundary =
+          this.microBatchesSinceUpdate >= accumulationSteps ||
+          stepIdx + 1 === this.status.totalSteps;
 
-      const metric: TrainingStepMetric = {
-        step: this.status.currentStep,
-        epoch,
-        loss: stepRes.loss,
-        perplexity: stepRes.perplexity,
-        learningRate: Math.round(lr * 1000000) / 1000000,
-        gradNorm,
-        durationMs: stepRes.durationMs,
-        timestampUtc: new Date().toISOString(),
-      };
-      this.status.metricsHistory.push(metric);
+        let gradNorm: number;
+        if (isAccumBoundary) {
+          const accumulated = this.microBatchesSinceUpdate;
+          for (const group of groups) {
+            for (let i = 0; i < group.grads.length; i += 1) group.grads[i] /= accumulated;
+          }
+          gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm);
+          this.applyAdamW(groups, lr, config.weightDecay, config.mode === 'lora_head_adapter');
+          model.zeroGradients();
+          this.microBatchesSinceUpdate = 0;
+        } else {
+          gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm, false);
+        }
 
-      brainEventBus.publish({
-        type: 'training.step.completed',
-        request_id: runId,
-        model_version: model.config.version,
-        duration_ms: stepRes.durationMs,
-        tokens_processed: seq.length - 1,
-        details: { ...metric },
-      });
+        let valLoss: number | undefined;
+        if (this.activeCorpus.val.length > 0 &&
+            ((stepIdx + 1) % 3 === 0 || stepIdx + 1 === this.status.totalSteps)) {
+          const valSeq = this.activeCorpus.val[stepIdx % this.activeCorpus.val.length];
+          valLoss = model.evaluateLoss(valSeq.slice(0, -1), valSeq.slice(1));
+          this.status.lastValLoss = valLoss;
+        }
 
-      this.activeTimer = setTimeout(stepLoop, 10);
+        this.status.currentStep = stepIdx + 1;
+        this.status.currentEpoch = epoch;
+        this.status.lastLoss = stepRes.loss;
+        this.status.lastGradNorm = gradNorm;
+
+        const metric: TrainingStepMetric = {
+          step: this.status.currentStep,
+          epoch,
+          loss: stepRes.loss,
+          valLoss,
+          perplexity: stepRes.perplexity,
+          learningRate: Math.round(lr * 1000000) / 1000000,
+          gradNorm,
+          durationMs: stepRes.durationMs,
+          timestampUtc: new Date().toISOString(),
+        };
+        this.status.metricsHistory.push(metric);
+        if (this.status.metricsHistory.length > 200) this.status.metricsHistory.shift();
+
+        brainEventBus.publish({
+          type: 'training.step.completed',
+          request_id: runId,
+          model_version: model.config.version,
+          duration_ms: stepRes.durationMs,
+          tokens_processed: inputIds.length,
+          details: { ...metric },
+        });
+
+        if (config.checkpointEverySteps > 0 &&
+            this.status.currentStep % config.checkpointEverySteps === 0) {
+          this.saveCheckpoint(model, tokenizer, storage, runId, this.status.currentStep);
+        }
+
+        this.activeTimer = setTimeout(stepLoop, 10);
+      } catch (err) {
+        this.status.state = 'error';
+        this.status.error = err instanceof Error ? err.message : 'Training resume failed.';
+        this.status.finishedAtUtc = new Date().toISOString();
+        if (onJobFinish) onJobFinish(this.status);
+      }
     };
 
     this.activeTimer = setTimeout(stepLoop, 10);
