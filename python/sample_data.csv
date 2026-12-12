@@ -1,0 +1,6 @@
+id,title,entity_name,category,amount,currency,status,notes
+CSV-201,  Payment Gateway Settlement  ,Merchant Alpha,transaction,"2,450.75",usd,validated,Settled batch #88
+CSV-202,Payment Gateway Settlement,Merchant Alpha,Transaction,2450.75,USD,validated,Duplicate row in export
+CSV-203,N/A,Ghost Row,unknown,N/A,USD,,Should be dropped
+CSV-204,Sensor Humidity Drift,Warehouse North,telemetry,64.2,PCT,normalized,Hourly calibration
+CSV-205,Chargeback Dispute Review,Merchant Beta,transaction,-320.00,SAR,,Negative amount flagged

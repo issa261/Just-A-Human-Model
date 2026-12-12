@@ -1,0 +1,6 @@
+{
+  "name": "Nexus Intelligence Core",
+  "description": "End-to-end data ingestion, cleaning, deduplication, and Firestore storage architecture with live dashboard and Python ETL pipeline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

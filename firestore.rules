@@ -1,0 +1,268 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'alkamalnet@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidRecord(data) {
+      return data.keys().hasAll([
+        'record_id',
+        'source',
+        'category',
+        'title',
+        'entity_name',
+        'metric_value',
+        'currency_or_unit',
+        'status',
+        'content_hash',
+        'ingested_at',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'record_id',
+        'source',
+        'category',
+        'title',
+        'entity_name',
+        'metric_value',
+        'currency_or_unit',
+        'status',
+        'confidence_level',
+        'classification_reason',
+        'geo_coordinates',
+        'content_hash',
+        'ingested_at',
+        'raw_notes',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.record_id)
+      && data.source is string && data.source.size() >= 1 && data.source.size() <= 100
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.entity_name is string && data.entity_name.size() >= 1 && data.entity_name.size() <= 150
+      && data.metric_value is number
+      && data.currency_or_unit is string && data.currency_or_unit.size() >= 1 && data.currency_or_unit.size() <= 24
+      && data.status in ['validated', 'normalized', 'flagged', 'archived']
+      && (!('confidence_level' in data) || (data.confidence_level in ['high', 'medium', 'low']))
+      && (!('classification_reason' in data) || (data.classification_reason is string && data.classification_reason.size() <= 300))
+      && (!('geo_coordinates' in data) || (data.geo_coordinates is string && data.geo_coordinates.size() <= 64))
+      && data.content_hash is string && data.content_hash.size() >= 16 && data.content_hash.size() <= 64 && data.content_hash.matches('^[a-f0-9]+$')
+      && data.ingested_at is string && data.ingested_at.size() >= 20 && data.ingested_at.size() <= 40
+      && (!('raw_notes' in data) || (data.raw_notes is string && data.raw_notes.size() <= 1000))
+      && isValidId(data.ownerId)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPipelineRun(data) {
+      return data.keys().hasAll([
+        'run_id',
+        'source_label',
+        'raw_count',
+        'inserted_count',
+        'duplicates_removed',
+        'empty_removed',
+        'executed_at',
+        'ownerId',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'run_id',
+        'source_label',
+        'raw_count',
+        'inserted_count',
+        'duplicates_removed',
+        'empty_removed',
+        'executed_at',
+        'ownerId',
+        'createdAt'
+      ])
+      && isValidId(data.run_id)
+      && data.source_label is string && data.source_label.size() >= 1 && data.source_label.size() <= 120
+      && data.raw_count is number && data.raw_count >= 0
+      && data.inserted_count is number && data.inserted_count >= 0
+      && data.duplicates_removed is number && data.duplicates_removed >= 0
+      && data.empty_removed is number && data.empty_removed >= 0
+      && data.executed_at is string && data.executed_at.size() >= 20 && data.executed_at.size() <= 40
+      && isValidId(data.ownerId)
+      && data.createdAt is timestamp;
+    }
+
+    // --- Collection: admins ---
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // --- Collection: records (Primary intelligence-core data store) ---
+    match /records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && (existing().status != 'archived' || isAdmin())
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'entity_name',
+            'category',
+            'metric_value',
+            'currency_or_unit',
+            'status',
+            'confidence_level',
+            'classification_reason',
+            'geo_coordinates',
+            'raw_notes',
+            'content_hash',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(recordId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: pipeline_runs (Audit log of ingestion runs) ---
+    match /pipeline_runs/{runId} {
+      allow get: if isSignedIn() && isValidId(runId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidPipelineRun(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(runId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Validation Blueprint: DbDiagnosticCheck ---
+    function isValidDbDiagnostic(data) {
+      return data.keys().hasAll([
+        'diag_id',
+        'probe_tag',
+        'status',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'diag_id',
+        'probe_tag',
+        'status',
+        'payload_note',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.diag_id)
+      && data.probe_tag is string && data.probe_tag.size() >= 1 && data.probe_tag.size() <= 128
+      && data.status in ['created', 'updated', 'verified']
+      && (!('payload_note' in data) || (data.payload_note is string && data.payload_note.size() <= 300))
+      && isValidId(data.ownerId)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: db_diagnostics (Isolated DB health probe namespace) ---
+    match /db_diagnostics/{diagId} {
+      allow get: if isSignedIn() && isValidId(diagId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(diagId)
+        && isValidDbDiagnostic(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(diagId)
+        && isValidDbDiagnostic(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'payload_note', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(diagId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

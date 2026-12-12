@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "Record": {
+      "title": "Record",
+      "description": "Cleaned, normalized, and deduplicated intelligence record stored in the intelligence-core records collection.",
+      "type": "object",
+      "properties": {
+        "record_id": {
+          "type": "string",
+          "description": "Unique deterministic or generated record identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin source identifier (e.g., api:crm, csv:batch, geojson:feed, nexus:intelligence-core)",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Normalized domain category",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "description": "Cleaned record title or subject",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "entity_name": {
+          "type": "string",
+          "description": "Standardized entity or account name",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "metric_value": {
+          "type": "number",
+          "description": "Normalized numeric value"
+        },
+        "currency_or_unit": {
+          "type": "string",
+          "description": "Standardized unit or ISO currency code",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "description": "Pipeline classification status",
+          "enum": ["validated", "normalized", "flagged", "archived"]
+        },
+        "confidence_level": {
+          "type": "string",
+          "description": "Audit confidence tier",
+          "enum": ["high", "medium", "low"]
+        },
+        "classification_reason": {
+          "type": "string",
+          "description": "Concise rationale for record classification or flagging",
+          "maxLength": 300
+        },
+        "geo_coordinates": {
+          "type": "string",
+          "description": "Normalized WGS84 lat,lon coordinate string if available",
+          "maxLength": 64
+        },
+        "content_hash": {
+          "type": "string",
+          "description": "SHA-256 fingerprint used for deduplication",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "ingested_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC ISO-8601 ingestion timestamp",
+          "minLength": 20,
+          "maxLength": 40
+        },
+        "raw_notes": {
+          "type": "string",
+          "description": "Optional cleaned metadata notes",
+          "maxLength": 1000
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated owner UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server update timestamp"
+        }
+      },
+      "required": [
+        "record_id",
+        "source",
+        "category",
+        "title",
+        "entity_name",
+        "metric_value",
+        "currency_or_unit",
+        "status",
+        "content_hash",
+        "ingested_at",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PipelineRun": {
+      "title": "PipelineRun",
+      "description": "Audit log of a data pipeline execution showing ingestion and deduplication metrics.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "description": "Unique pipeline run identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source_label": {
+          "type": "string",
+          "description": "Source ingested during this run",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "raw_count": {
+          "type": "number",
+          "description": "Total raw input rows"
+        },
+        "inserted_count": {
+          "type": "number",
+          "description": "Cleaned records persisted"
+        },
+        "duplicates_removed": {
+          "type": "number",
+          "description": "Duplicate records skipped"
+        },
+        "empty_removed": {
+          "type": "number",
+          "description": "Empty or invalid records dropped"
+        },
+        "executed_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC ISO-8601 execution timestamp",
+          "minLength": 20,
+          "maxLength": 40
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated owner UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp"
+        }
+      },
+      "required": [
+        "run_id",
+        "source_label",
+        "raw_count",
+        "inserted_count",
+        "duplicates_removed",
+        "empty_removed",
+        "executed_at",
+        "ownerId",
+        "createdAt"
+      ]
+    },
+    "DbDiagnosticCheck": {
+      "title": "DbDiagnosticCheck",
+      "description": "Isolated diagnostic probe record used exclusively to verify Firestore read/write/update/query/delete health.",
+      "type": "object",
+      "properties": {
+        "diag_id": {
+          "type": "string",
+          "description": "Unique diagnostic test identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "probe_tag": {
+          "type": "string",
+          "description": "Verification probe payload tag",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "description": "Probe lifecycle state",
+          "enum": ["created", "updated", "verified"]
+        },
+        "payload_note": {
+          "type": "string",
+          "description": "Optional non-sensitive diagnostic note",
+          "maxLength": 300
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated owner UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server update timestamp"
+        }
+      },
+      "required": [
+        "diag_id",
+        "probe_tag",
+        "status",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/records/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/Record"
+      },
+      "description": "Primary cleaned and deduplicated records collection in intelligence-core."
+    },
+    "/pipeline_runs/{runId}": {
+      "schema": {
+        "$ref": "#/entities/PipelineRun"
+      },
+      "description": "Execution history and deduplication telemetry for data pipeline runs."
+    },
+    "/db_diagnostics/{diagId}": {
+      "schema": {
+        "$ref": "#/entities/DbDiagnosticCheck"
+      },
+      "description": "Isolated namespace for automated 9-step database integrity probes (created and deleted during health checks)."
+    }
+  }
+}

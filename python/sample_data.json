@@ -1,0 +1,48 @@
+[
+  {
+    "id": "EXT-1001",
+    "title": "  Cloud Compute Cluster Allocation  ",
+    "entity_name": "Riyadh Core Node",
+    "category": "Infrastructure",
+    "amount": "$4,820.50",
+    "currency": "usd",
+    "status": "validated",
+    "ingested_at": "2026-12-10 08:30:00",
+    "notes": "Quarterly capacity reservation"
+  },
+  {
+    "id": "EXT-1002",
+    "title": "  Cloud Compute Cluster Allocation  ",
+    "entity_name": "Riyadh Core Node",
+    "category": "infrastructure",
+    "amount": 4820.5,
+    "currency": "USD",
+    "status": "validated",
+    "notes": "Duplicate row from upstream webhook retry"
+  },
+  {
+    "id": "EXT-1003",
+    "title": "",
+    "entity_name": "Empty Payload",
+    "amount": null
+  },
+  {
+    "id": "EXT-1004",
+    "title": "Latency Anomaly Alert — Gateway West",
+    "entity_name": "Edge Router 07",
+    "category": "Telemetry",
+    "amount": -12.4,
+    "unit": "MS",
+    "notes": "Negative delta automatically flagged by cleaning rules"
+  },
+  {
+    "id": "EXT-1005",
+    "title": "Enterprise Ingestion License Renewal",
+    "entity_name": "Al-Noor Analytics",
+    "category": "Revenue",
+    "amount": "12,900.00",
+    "currency": "SAR",
+    "status": "normalized",
+    "notes": "Annual subscription sync"
+  }
+]

@@ -1,0 +1,17 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args: ["build", "-f", "deploy/Dockerfile", "-t", "gcr.io/$PROJECT_ID/justahuman-neural-os:$SHORT_SHA", "."]
+  - name: "gcr.io/cloud-builders/docker"
+    args: ["push", "gcr.io/$PROJECT_ID/justahuman-neural-os:$SHORT_SHA"]
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: "gcloud"
+    args:
+      - "run"
+      - "deploy"
+      - "justahuman-neural-os"
+      - "--image=gcr.io/$PROJECT_ID/justahuman-neural-os:$SHORT_SHA"
+      - "--region=me-central2"
+      - "--platform=managed"
+      - "--port=3000"
+images:
+  - "gcr.io/$PROJECT_ID/justahuman-neural-os:$SHORT_SHA"
