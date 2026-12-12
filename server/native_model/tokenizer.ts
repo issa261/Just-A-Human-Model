@@ -191,9 +191,19 @@ export class ArabicBpeTokenizer {
     this.vocab.forEach((tok, idx) => {
       this.tokenToId.set(tok, idx);
     });
+    // The merge table and preprocessing settings affect token-to-ID mapping too;
+    // include them in the fingerprint so checkpoints cannot load against a
+    // tokenizer that merely happens to share the same vocabulary list.
     this.vocabHash = crypto
       .createHash('sha256')
-      .update(JSON.stringify({ version: this.config.version, vocab: this.vocab }))
+      .update(
+        JSON.stringify({
+          version: this.config.version,
+          config: this.config,
+          vocab: this.vocab,
+          merges: this.merges,
+        }),
+      )
       .digest('hex')
       .slice(0, 16);
   }
