@@ -94,6 +94,7 @@ export class NativeTrainingController {
   private computeGradNormAndClip(
     groups: Array<{ name: string; weights: Float32Array; grads: Float32Array }>,
     maxNorm: number,
+    clip = true,
   ): number {
     let sqSum = 0;
     for (const grp of groups) {
@@ -103,7 +104,7 @@ export class NativeTrainingController {
       }
     }
     const norm = Math.sqrt(sqSum);
-    if (norm > maxNorm && norm > 0) {
+    if (clip && norm > maxNorm && norm > 0) {
       const scale = maxNorm / norm;
       for (const grp of groups) {
         for (let i = 0; i < grp.grads.length; i += 1) {
@@ -269,12 +270,22 @@ export class NativeTrainingController {
           minLr + 0.5 * (config.learningRate - minLr) * (1 + Math.cos(Math.PI * progress));
 
         const groups = model.getAllParameterGroups();
-        const gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm);
-
+        const accumulationSteps = Math.max(1, Math.floor(config.gradientAccumSteps) || 1);
         const isAccumBoundary =
-          (stepIdx + 1) % Math.max(1, config.gradientAccumSteps) === 0 ||
+          (stepIdx + 1) % accumulationSteps === 0 ||
           stepIdx + 1 === this.status.totalSteps;
+
+        let gradNorm: number;
         if (isAccumBoundary) {
+          // Average accumulated micro-batch gradients before clipping and updating.
+          const accumulatedMicroBatches = (stepIdx % accumulationSteps) + 1;
+          const gradientScale = 1 / accumulatedMicroBatches;
+          for (const group of groups) {
+            for (let i = 0; i < group.grads.length; i += 1) {
+              group.grads[i] *= gradientScale;
+            }
+          }
+          gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm);
           this.applyAdamW(
             groups,
             lr,
@@ -282,14 +293,15 @@ export class NativeTrainingController {
             config.mode === 'lora_head_adapter',
           );
           model.zeroGradients();
+        } else {
+          // Report the current accumulated norm without clipping individual micro-batches.
+          gradNorm = this.computeGradNormAndClip(groups, config.gradClipNorm, false);
         }
 
         let valLoss: number | undefined;
         if (this.activeCorpus.val.length > 0 && ((stepIdx + 1) % 3 === 0 || stepIdx + 1 === this.status.totalSteps)) {
           const valSeq = this.activeCorpus.val[stepIdx % this.activeCorpus.val.length];
-          const valOut = model.forwardAndBackwardTrainStep(valSeq.slice(0, -1), valSeq.slice(1));
-          model.zeroGradients();
-          valLoss = valOut.loss;
+          valLoss = model.evaluateLoss(valSeq.slice(0, -1), valSeq.slice(1));
         }
 
         this.status.currentStep = stepIdx + 1;
