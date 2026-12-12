@@ -236,6 +236,23 @@ export class NativeTrainingController {
 
     const runNextBatch = () => {
       if (this.stopRequested) {
+        // Flush a partial accumulation window before checkpointing so the
+        // checkpoint contains every completed micro-batch update.
+        const accumulationSteps = Math.max(1, Math.floor(config.gradientAccumSteps) || 1);
+        const pendingMicroBatches = this.status.currentStep % accumulationSteps;
+        if (pendingMicroBatches > 0) {
+          const groups = model.getAllParameterGroups();
+          const scale = 1 / pendingMicroBatches;
+          for (const group of groups) {
+            for (let i = 0; i < group.grads.length; i += 1) group.grads[i] *= scale;
+          }
+          this.computeGradNormAndClip(groups, config.gradClipNorm);
+          const progress = this.status.currentStep / this.status.totalSteps;
+          const minLr = config.learningRate * 0.1;
+          const lr = minLr + 0.5 * (config.learningRate - minLr) * (1 + Math.cos(Math.PI * progress));
+          this.applyAdamW(groups, lr, config.weightDecay, config.mode === 'lora_head_adapter');
+          model.zeroGradients();
+        }
         this.status.state = 'paused';
         this.saveCheckpoint(model, tokenizer, storage, runId, this.status.currentStep);
         if (onJobFinish) onJobFinish(this.status);
@@ -353,14 +370,9 @@ export class NativeTrainingController {
   }
 
   public stopTraining(): TrainingJobStatus {
+    // Let the scheduled training loop observe the request, flush any partial
+    // gradient accumulation window, and persist a checkpoint before pausing.
     this.stopRequested = true;
-    if (this.activeTimer) {
-      clearTimeout(this.activeTimer);
-      this.activeTimer = null;
-    }
-    if (this.status.state === 'running') {
-      this.status.state = 'paused';
-    }
     return this.status;
   }
 
