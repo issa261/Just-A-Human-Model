@@ -330,14 +330,63 @@ export class ArabicBpeTokenizer {
   }
 
   public static deserialize(data: SerializedTokenizer): ArabicBpeTokenizer {
+    if (
+      !data ||
+      typeof data.version !== 'string' ||
+      !data.config ||
+      !Array.isArray(data.vocab) ||
+      !Array.isArray(data.merges) ||
+      data.vocab.length === 0 ||
+      data.vocab.some((token) => typeof token !== 'string' || token.length === 0) ||
+      new Set(data.vocab).size !== data.vocab.length
+    ) {
+      throw new Error('Invalid serialized tokenizer: malformed or duplicate vocabulary entries.');
+    }
+
+    if (data.vocab.length > data.config.targetVocabSize) {
+      throw new Error('Invalid serialized tokenizer: vocabulary exceeds configured target size.');
+    }
+
+    const vocabSet = new Set(data.vocab);
+    for (const special of Object.values(SPECIAL_TOKENS)) {
+      if (!vocabSet.has(special)) {
+        throw new Error(`Invalid serialized tokenizer: missing required special token ${special}.`);
+      }
+    }
+
+    for (const merge of data.merges) {
+      if (
+        !Array.isArray(merge) ||
+        merge.length !== 2 ||
+        typeof merge[0] !== 'string' ||
+        typeof merge[1] !== 'string' ||
+        merge[0].length === 0 ||
+        merge[1].length === 0 ||
+        !vocabSet.has(merge[0] + merge[1])
+      ) {
+        throw new Error('Invalid serialized tokenizer: malformed BPE merge table.');
+      }
+    }
+
     const tok = new ArabicBpeTokenizer(data.config);
     tok.vocab = [...data.vocab];
-    tok.merges = [...data.merges];
+    tok.merges = data.merges.map(([a, b]) => [a, b] as [string, string]);
     tok.mergeRanks.clear();
     tok.merges.forEach(([a, b], idx) => {
       tok.mergeRanks.set(`${a}\u0002${b}`, idx);
     });
     tok.rebuildIndex();
+
+    // Accept the previous vocabulary-only fingerprint for safe migration, but
+    // always expose the stronger new fingerprint after deserialization.
+    const legacyHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ version: data.config.version, vocab: data.vocab }))
+      .digest('hex')
+      .slice(0, 16);
+    if (data.vocabHash !== tok.vocabHash && data.vocabHash !== legacyHash) {
+      throw new Error('Serialized tokenizer fingerprint verification failed.');
+    }
     return tok;
   }
 }
