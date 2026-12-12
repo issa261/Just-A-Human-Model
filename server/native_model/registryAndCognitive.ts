@@ -45,6 +45,8 @@ export interface ModelRegistryEntry {
   tokenizerVocabHash: string;
   datasetVersions: string[];
   trainingRunId: string | null;
+  /** True only after a sufficiently sized training run completed with validation data. */
+  trainingQualified?: boolean;
   checkpointUri: string | null;
   weightsSha256: string;
   evaluationReport: EvaluationReport | null;
@@ -214,6 +216,7 @@ export class JustAHumanRuntime {
         tokenizerVocabHash: this.tokenizer.vocabHash,
         datasetVersions: [],
         trainingRunId: null,
+        trainingQualified: false,
         checkpointUri: uri,
         weightsSha256: this.activeModel.computeWeightsSha256(),
         evaluationReport: null,
@@ -240,6 +243,12 @@ export class JustAHumanRuntime {
 
   public saveRegistry(): void {
     this.storage.writeJson('models', 'registry.json', this.registry);
+  }
+
+  /** Raw Transformer text is exposed only after training and benchmark approval. */
+  public isGenerationQualified(): boolean {
+    const entry = this.registry.find((r) => r.version === this.activeModel.config.version);
+    return entry?.trainingQualified === true && entry.evaluationReport?.recommendedApproval === true;
   }
 
   public initializeNewVersion(
@@ -281,6 +290,7 @@ export class JustAHumanRuntime {
       tokenizerVocabHash: this.tokenizer.vocabHash,
       datasetVersions: [],
       trainingRunId: null,
+      trainingQualified: false,
       checkpointUri: uri,
       weightsSha256: model.computeWeightsSha256(),
       evaluationReport: null,
@@ -300,6 +310,9 @@ export class JustAHumanRuntime {
     if (!entry.evaluationReport) {
       throw new Error('Cannot approve an unevaluated model version. Run Evaluation Benchmark first.');
     }
+    if (entry.trainingQualified !== true || !entry.evaluationReport.recommendedApproval) {
+      throw new Error('Approval blocked: a qualified completed training run and a passing evaluation benchmark are required.');
+    }
     entry.status = 'Approved';
     this.saveRegistry();
     return entry;
@@ -310,6 +323,9 @@ export class JustAHumanRuntime {
     if (!entry) throw new Error(`Model version ${version} not found.`);
     if (entry.status !== 'Approved' && entry.status !== 'Deployed') {
       throw new Error(`Deployment blocked: version ${version} has status "${entry.status}". Approval is required.`);
+    }
+    if (entry.trainingQualified !== true || !entry.evaluationReport?.recommendedApproval) {
+      throw new Error('Deployment blocked: training qualification and a passing evaluation benchmark are required.');
     }
     if (entry.tokenizerVocabHash !== this.tokenizer.vocabHash) {
       throw new Error('Incompatible Tokenizer: vocab hash mismatch with active tokenizer.');
@@ -479,13 +495,14 @@ export class JustAHumanRuntime {
       repetitionPenalty: params.sampling?.repetitionPenalty ?? 1.15,
     };
 
+    const generationQualified = this.isGenerationQualified();
     const gen = this.activeModel.generateAutoregressive(
       promptIds,
       stopIds,
       sampling,
       requestId,
       (tokenId) => {
-        if (params.onToken) {
+        if (generationQualified && params.onToken) {
           const piece = this.tokenizer.decode([tokenId], true);
           if (piece) params.onToken(piece);
         }
@@ -496,16 +513,27 @@ export class JustAHumanRuntime {
 
     const decodedNative = this.tokenizer.decode(gen.generatedIds, true).trim();
 
-    // Honest grounded framing: combine native Transformer output + retrieved verifiable attribution
-    const isFreshUntrained = !this.registry.find((r) => r.version === modelVer)?.trainingRunId;
-    const responseText =
-      decodedNative.length > 0
-        ? isFreshUntrained && attributions.length > 0
-          ? `${decodedNative}\n\n[ملاحظة النواة: النموذج الأصلي في مرحلة التهيئة الأولية قبل استكمال دورات التدريب الموسعة؛ المعطيات الموثقة المسترجعة من قاعدة المعرفة هي: ${attributions[0].content}]`
-          : decodedNative
-        : attributions.length > 0
-          ? `استناداً إلى الاسترجاع المباشر من قاعدة المعرفة الموثقة (${attributions[0].title}): ${attributions[0].content}`
-          : 'لم ينتج النموذج الأصلي رموزاً كافية بعد؛ يُنصح بتشغيل دورة تدريب في استوديو التدريب لتغذية الأوزان بالنصوص العربية.';
+    // Do not expose untrained or unapproved model samples as user-facing language.
+    const isFreshUntrained = !generationQualified;
+    const previousAssistantTurn = [...session.messages].reverse().find((m) => m.role === 'assistant')?.content;
+    const responseText = isFreshUntrained
+      ? synthesizeIntelligentArabicResponse({
+          analysis: analyzeUserQuestion({
+            query: params.message,
+            hasPreviousTurns: session.messages.length > 0,
+            hasAttachedFiles: false,
+          }),
+          nativeTransformerSample: '',
+          isModelUntrained: true,
+          knowledgeHits: attributions,
+          attachedFiles: [],
+          webResult: null,
+          citations: [],
+          previousAssistantTurn,
+        })
+      : decodedNative.length > 0
+        ? decodedNative
+        : 'لم ينتج النموذج رموزاً كافية؛ راجع حالة التدريب ونتائج التقييم قبل إعادة المحاولة.';
 
     orchestrationSteps.push({
       component: 'Native Transformer',
@@ -1113,7 +1141,7 @@ export class JustAHumanRuntime {
 
       // 7. Intelligent Arabic Response Synthesis
       const synStart = performance.now();
-      const isFreshUntrained = !this.registry.find((r) => r.version === modelVer)?.trainingRunId;
+      const isFreshUntrained = !this.isGenerationQualified();
       const responseText = synthesizeIntelligentArabicResponse({
         analysis: questionAnalysis,
         nativeTransformerSample: decodedNative,
