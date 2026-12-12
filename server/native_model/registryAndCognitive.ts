@@ -148,13 +148,13 @@ export class JustAHumanRuntime {
       this.storage.writeJson('tokenizers', 'active_tokenizer.json', this.tokenizer.serialize());
     }
 
-    // Load registry & active model or initialize native prototype weights from scratch
+    // Load registry and preserve every existing model record. A tokenizer mismatch
+    // must never overwrite an older checkpoint or silently erase the registry.
     const savedRegistry = this.storage.readJson<ModelRegistryEntry[]>('models', 'registry.json');
-    if (Array.isArray(savedRegistry) && savedRegistry.length > 0) {
-      this.registry = savedRegistry;
-    }
+    if (Array.isArray(savedRegistry)) this.registry = savedRegistry;
 
-    const activeEntry = this.registry.find((r) => r.deploymentStatus === 'active') ?? this.registry[0];
+    const activeEntry =
+      this.registry.find((entry) => entry.deploymentStatus === 'active') ?? this.registry[0];
     const savedWeights = activeEntry?.checkpointUri
       ? this.storage.readJson<ReturnType<NativeTransformerModel['serializeWeights']>>(
           'models',
@@ -162,14 +162,33 @@ export class JustAHumanRuntime {
         )
       : null;
 
-    if (
-      savedWeights &&
-      savedWeights.tokenizerVocabHash === this.tokenizer.vocabHash
-    ) {
-      this.activeModel = NativeTransformerModel.deserializeWeights(savedWeights);
+    let loadedModel: NativeTransformerModel | null = null;
+    let loadFailure = 'No compatible saved checkpoint was found.';
+    if (savedWeights) {
+      try {
+        if (savedWeights.tokenizerVocabHash !== this.tokenizer.vocabHash) {
+          throw new Error('Tokenizer vocabulary/merge fingerprint does not match the saved model.');
+        }
+        if (savedWeights.tokenizerVersion !== this.tokenizer.config.version) {
+          throw new Error('Tokenizer version does not match the saved model.');
+        }
+        loadedModel = NativeTransformerModel.deserializeWeights(savedWeights);
+      } catch (error) {
+        loadFailure = error instanceof Error ? error.message : 'Saved checkpoint validation failed.';
+      }
+    }
+
+    if (loadedModel) {
+      this.activeModel = loadedModel;
     } else {
       const cfg = createDefaultPrototypeConfig();
       cfg.vocabSize = this.tokenizer.vocab.length;
+      // Never reuse a version/path that may contain incompatible or corrupt weights.
+      const baseVersion = cfg.version;
+      cfg.version = this.registry.some((entry) => entry.version === baseVersion)
+        ? `${baseVersion}-reinit-${Date.now()}`
+        : baseVersion;
+
       this.activeModel = new NativeTransformerModel(
         cfg,
         this.tokenizer.config.version,
@@ -179,6 +198,12 @@ export class JustAHumanRuntime {
         'models',
         `${cfg.version}.json`,
         this.activeModel.serializeWeights(),
+      );
+
+      this.registry = this.registry.map((entry) =>
+        entry.deploymentStatus === 'active'
+          ? { ...entry, deploymentStatus: 'standby' as const }
+          : entry,
       );
       const initialEntry: ModelRegistryEntry = {
         modelId: cfg.modelId,
@@ -193,11 +218,17 @@ export class JustAHumanRuntime {
         weightsSha256: this.activeModel.computeWeightsSha256(),
         evaluationReport: null,
         createdAtUtc: new Date().toISOString(),
-        status: 'Deployed',
+        status: 'Initialized',
         deploymentStatus: 'active',
       };
-      this.registry = [initialEntry];
+      this.registry.unshift(initialEntry);
       this.saveRegistry();
+      brainEventBus.publish({
+        type: 'model.checkpoint_reinitialized',
+        model_version: cfg.version,
+        status: 'warning',
+        details: { reason: loadFailure, preservedRegistryEntries: this.registry.length - 1 },
+      });
     }
 
     const savedReports = this.storage.readJson<EvaluationReport[]>('reports', 'all_reports.json');
