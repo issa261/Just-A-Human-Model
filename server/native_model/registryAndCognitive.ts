@@ -248,7 +248,11 @@ export class JustAHumanRuntime {
   /** Raw Transformer text is exposed only after training and benchmark approval. */
   public isGenerationQualified(): boolean {
     const entry = this.registry.find((r) => r.version === this.activeModel.config.version);
-    return entry?.trainingQualified === true && entry.evaluationReport?.recommendedApproval === true;
+    return (
+      entry?.trainingQualified === true &&
+      entry.evaluationReport?.recommendedApproval === true &&
+      (entry.status === 'Approved' || entry.status === 'Deployed')
+    );
   }
 
   public initializeNewVersion(
