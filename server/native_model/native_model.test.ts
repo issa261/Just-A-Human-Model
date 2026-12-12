@@ -11,6 +11,17 @@ import { LocalDiskStorageAdapter } from './storageLayout.ts';
 import { ArabicBpeTokenizer } from './tokenizer.ts';
 import { NativeTrainingController } from './trainer.ts';
 import { NativeTransformerModel } from './transformer.ts';
+import { JustAHumanRuntime } from './registryAndCognitive.ts';
+
+test('Fresh random initialization is not eligible for user-facing generation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jahm-runtime-test-'));
+  try {
+    const runtime = new JustAHumanRuntime(tmpDir);
+    assert.equal(runtime.isGenerationQualified(), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
 test('Arabic BPE Tokenizer trains merges, encodes, and decodes accurately', () => {
   const tok = new ArabicBpeTokenizer();
